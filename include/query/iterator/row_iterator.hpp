@@ -1,3 +1,4 @@
+#pragma once
 #include <optional>
 #include <storage/serialization/row_codec.hpp>
 

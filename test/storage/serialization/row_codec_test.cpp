@@ -1,6 +1,7 @@
 #include <catch2/catch_test_macros.hpp>
 #include <catch2/catch_template_test_macros.hpp>
 
+#include <algorithm>
 #include <bit>
 #include <cmath>
 #include <cstdint>
@@ -297,4 +298,81 @@ TEST_CASE("RowCodec handles an empty schema", "[row_codec][empty]")
     REQUIRE(codec.Encode({}).empty());
     REQUIRE(codec.Decode({}).empty());
     REQUIRE_THROWS_AS(codec.Decode(make_bytes({0x00})), std::invalid_argument);
+}
+
+namespace {
+bool encoded_less(const std::vector<std::byte>& lhs,
+                  const std::vector<std::byte>& rhs)
+{
+    return std::lexicographical_compare(lhs.begin(), lhs.end(), rhs.begin(), rhs.end(),
+        [](std::byte a, std::byte b) {
+            return std::to_integer<unsigned int>(a) < std::to_integer<unsigned int>(b);
+        });
+}
+}
+
+TEMPLATE_TEST_CASE("RowCodec integer keys are order-preserving", "[row_codec][key][ordering]",
+    std::int8_t, std::int16_t, std::int32_t, std::int64_t)
+{
+    constexpr ColumnType type = sizeof(TestType) == 1 ? ColumnType::TINYINT
+        : sizeof(TestType) == 2 ? ColumnType::SMALLINT
+        : sizeof(TestType) == 4 ? ColumnType::INT : ColumnType::BIGINT;
+    const RowCodec codec{TableSchema{{}}};
+    const TestType values[] = {std::numeric_limits<TestType>::min(), TestType{-1},
+        TestType{0}, TestType{1}, std::numeric_limits<TestType>::max()};
+
+    std::vector<std::byte> previous;
+    for (const auto value : values)
+    {
+        CAPTURE(static_cast<std::int64_t>(value));
+        const auto encoded = codec.EncodeKey(RowValueKey{value});
+        if (!previous.empty())
+        {
+            REQUIRE(encoded_less(previous, encoded));
+        }
+        REQUIRE(codec.DecodeKey(encoded, type) == RowValueKey{value});
+        previous = encoded;
+    }
+}
+
+TEST_CASE("RowCodec string keys preserve lexicographic order and roundtrip", "[row_codec][key][ordering][strings]")
+{
+    const RowCodec codec{TableSchema{{}}};
+    const std::vector<std::string> ordered = {
+        "", std::string{"\0", 1}, std::string{"\0\0", 2}, std::string{"\0a", 2},
+        "a", std::string{"a\0", 2}, std::string{"a\0a", 3}, std::string{"a\1", 2}, "aa"};
+
+    std::vector<std::byte> previous;
+    for (const auto& value : ordered)
+    {
+        CAPTURE(value.size());
+        const auto encoded = codec.EncodeKey(RowValueKey{value});
+        REQUIRE_FALSE(encoded.empty()); // LMDB rejects zero-length keys.
+        if (!previous.empty())
+        {
+            REQUIRE(encoded_less(previous, encoded));
+        }
+        REQUIRE(codec.DecodeKey(encoded, ColumnType::VARCHAR) == RowValueKey{value});
+        previous = encoded;
+    }
+}
+
+TEST_CASE("RowCodec exposes encoded rows and keys as non-owning MDB_val views", "[row_codec][key][lmdb]")
+{
+    const RowCodec codec{TableSchema{{ColumnDefinition{"value", ColumnType::INT, false}}}};
+    const RowValues row{std::int32_t{-42}};
+    std::vector<std::byte> row_storage;
+    const MDB_val row_val = codec.EncodeToMDBVal(row, row_storage);
+    REQUIRE(row_val.mv_size == row_storage.size());
+    REQUIRE(row_val.mv_data == row_storage.data());
+    const auto* row_bytes = static_cast<const std::byte*>(row_val.mv_data);
+    REQUIRE(codec.Decode(std::vector<std::byte>(row_bytes, row_bytes + row_val.mv_size)) == row);
+
+    std::vector<std::byte> key_storage;
+    const MDB_val key_val = codec.EncodeKeyToMDBVal(RowValueKey{std::int32_t{-42}}, key_storage);
+    REQUIRE(key_val.mv_size == key_storage.size());
+    REQUIRE(key_val.mv_data == key_storage.data());
+    const auto* key_bytes = static_cast<const std::byte*>(key_val.mv_data);
+    REQUIRE(codec.DecodeKey(std::vector<std::byte>(key_bytes, key_bytes + key_val.mv_size),
+        ColumnType::INT) == RowValueKey{std::int32_t{-42}});
 }

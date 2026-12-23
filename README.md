@@ -8,6 +8,10 @@ Where the paper made a specific design choice, we take it — nested loop + merg
 
 
 ## Cmake
+### Setup
+
+
+
 ### Build
 
 `cmake --build build`

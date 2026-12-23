@@ -1,3 +1,4 @@
+#pragma once
 #include "storage/table/table_schema.hpp"
 #include <string>
 
