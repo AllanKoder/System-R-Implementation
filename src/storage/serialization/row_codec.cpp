@@ -26,62 +26,39 @@ const T &require_value(const RowValue &value, size_t column_index) {
 
 // Flip the sign bit before writing a big-endian integer so unsigned byte
 // ordering matches signed ordering (all negative values sort before positive).
-template <typename T>
-void write_ordered_integer(ByteWriter &writer, T value) {
+template <typename T> void write_ordered_integer(ByteWriter &writer, T value) {
   using U = std::make_unsigned_t<T>;
-  constexpr U kSignMask = static_cast<U>(
-      U{1} << (std::numeric_limits<U>::digits - 1));
+  constexpr U kSignMask =
+      static_cast<U>(U{1} << (std::numeric_limits<U>::digits - 1));
   const U ordered_bits = static_cast<U>(value) ^ kSignMask;
   writer.write_unsigned(static_cast<std::uint64_t>(ordered_bits), sizeof(U));
 }
 
-template <typename T>
-T read_ordered_integer(ByteReader &reader) {
+template <typename T> T read_ordered_integer(ByteReader &reader) {
   using U = std::make_unsigned_t<T>;
-  constexpr U kSignMask = static_cast<U>(
-      U{1} << (std::numeric_limits<U>::digits - 1));
-  const U ordered_bits =
-      static_cast<U>(reader.read_unsigned(sizeof(U)));
+  constexpr U kSignMask =
+      static_cast<U>(U{1} << (std::numeric_limits<U>::digits - 1));
+  const U ordered_bits = static_cast<U>(reader.read_unsigned(sizeof(U)));
   return std::bit_cast<T>(static_cast<U>(ordered_bits ^ kSignMask));
 }
 
-// Escape NUL as 0x00 0xFF and terminate with 0x00. This preserves memcmp
-// lexicographic order for variable-length strings while ensuring every encoded
-// key is non-empty (LMDB rejects zero-length keys).
+// Append a 0x00 terminator so even the empty string produces a non-empty LMDB
+// key. LMDB carries the key length in MDB_val, so embedded NUL bytes are not
+// escaped: decoding strips the final terminator using the known byte length.
 void write_ordered_string(ByteWriter &writer, const std::string &value) {
-  std::vector<std::byte> encoded;
-  encoded.reserve(value.size() + 1);
-  for (const unsigned char byte : value) {
-    if (byte == 0) {
-      encoded.push_back(std::byte{0x00});
-      encoded.push_back(std::byte{0xFF});
-    } else {
-      encoded.push_back(static_cast<std::byte>(byte));
-    }
+  if (!value.empty()) {
+    writer.write_bytes(std::as_bytes(std::span{value.data(), value.size()}));
   }
-  encoded.push_back(std::byte{0x00});
-  writer.write_bytes(encoded);
+  writer.write_unsigned(0, 1);
 }
 
-std::string read_ordered_string(ByteReader &reader) {
-  std::string result;
-  while (!reader.empty()) {
-    const auto byte =
-        static_cast<unsigned char>(reader.read_unsigned(1));
-    if (byte != 0) {
-      result.push_back(static_cast<char>(byte));
-      continue;
-    }
-    if (reader.empty()) {
-      return result;
-    }
-    const auto next = static_cast<unsigned char>(reader.read_unsigned(1));
-    if (next != 0xFF) {
-      throw std::invalid_argument("RowCodec::DecodeKey invalid string escape");
-    }
-    result.push_back('\0');
+std::string read_ordered_string(const std::vector<std::byte> &bytes) {
+  if (bytes.empty() || bytes.back() != std::byte{0x00}) {
+    throw std::invalid_argument(
+        "RowCodec::DecodeKey string key is missing its terminator");
   }
-  throw std::invalid_argument("RowCodec::DecodeKey unterminated string key");
+  return std::string(reinterpret_cast<const char *>(bytes.data()),
+                     bytes.size() - 1);
 }
 } // namespace
 
@@ -310,6 +287,10 @@ std::vector<std::byte> RowCodec::EncodeKey(const RowValueKey &key) const {
 
 RowValueKey RowCodec::DecodeKey(const std::vector<std::byte> &bytes,
                                 ColumnType type) const {
+  if (type == ColumnType::CHAR || type == ColumnType::VARCHAR) {
+    return read_ordered_string(bytes);
+  }
+
   ByteReader reader{bytes};
   RowValueKey key;
   switch (type) {
@@ -324,10 +305,6 @@ RowValueKey RowCodec::DecodeKey(const std::vector<std::byte> &bytes,
     break;
   case ColumnType::BIGINT:
     key = read_ordered_integer<std::int64_t>(reader);
-    break;
-  case ColumnType::CHAR:
-  case ColumnType::VARCHAR:
-    key = read_ordered_string(reader);
     break;
   default:
     throw std::invalid_argument(

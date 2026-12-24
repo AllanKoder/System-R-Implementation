@@ -1,4 +1,5 @@
 #include "main/instance.hpp"
+#include "lmdb.h"
 #include "lmdb/database.hpp"
 #include "lmdb/lmdb_utils.h"
 #include "storage/table/table_schema.hpp"
@@ -39,7 +40,7 @@ MDB_dbi Instance::GetDatabaseInstance(std::string name, lmdb::Txn &txn) {
     return it->second.GetDatabase();
   }
   TableSchema schema = GetDatabaseSchema(name);
-  lmdb::Database db(schema, txn, name.c_str(), MDB_CREATE);
+  lmdb::Database db(schema, txn, name.c_str(), MDB_CREATE | MDB_NODUPDATA);
   it = database_instances_.emplace(std::move(name), std::move(db)).first;
   return it->second.GetDatabase();
 }

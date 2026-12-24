@@ -27,9 +27,9 @@ public:
   RowValues Decode(const std::vector<std::byte> &bytes) const;
 
   // Encodes a single index key in an order-preserving byte representation so
-  // LMDB's default memcmp ordering matches SQL ordering. The value's variant
-  // alternative selects the integer width; all keys in one index must use the
-  // same type (enforced by the index's column schema).
+  // LMDB's default memcmp ordering matches SQL ordering. Integer widths come
+  // from the variant alternative; string keys are raw bytes plus a trailing
+  // 0x00 terminator so the empty string is still a non-empty LMDB key.
   std::vector<std::byte> EncodeKey(const RowValueKey &key) const;
   RowValueKey DecodeKey(const std::vector<std::byte> &bytes,
                         ColumnType type) const;

@@ -6,6 +6,9 @@
 #include <string>
 // Class which holds the entire database instance, it will be passed around in
 // order to actually interact with the API's that we want.
+
+// NOTE: Architecture is built around no duplicate key/value pairs. Much easier
+// and faster to built around those constraints.
 class Instance final {
 public:
   // define the virtual memory file upper limit.

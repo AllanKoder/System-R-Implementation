@@ -12,10 +12,11 @@
 #include "storage/table/index_schema.hpp"
 
 // Represents the physical IndexCollection, holding the actual LMDB data.
-// Needs references to the Database instance.
+// IndexCollection is an abstraction over the API operations for an index
+// Used for the physical operation in the query plan, for scanning, and seeking
+// indexes
 class IndexCollection final : RowIterator {
 public:
-  //
   explicit IndexCollection(Instance &instance, const IndexSchema &schema);
 
   void Insert(const IndexEntry &entry,
@@ -34,6 +35,7 @@ public:
 private:
   Instance &instance_;
   const IndexSchema &schema_;
+  RowCodec row_codec_;
 
   MDB_cursor *cursor_ = nullptr;
 };
