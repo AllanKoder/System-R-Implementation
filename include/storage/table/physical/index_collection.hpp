@@ -36,6 +36,7 @@ private:
   Instance &instance_;
   const IndexSchema &schema_;
   RowCodec row_codec_;
+  MDB_dbi dbi_;
 
   MDB_cursor *cursor_ = nullptr;
 };

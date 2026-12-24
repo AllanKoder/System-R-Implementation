@@ -40,7 +40,7 @@ MDB_dbi Instance::GetDatabaseInstance(std::string name, lmdb::Txn &txn) {
     return it->second.GetDatabase();
   }
   TableSchema schema = GetDatabaseSchema(name);
-  lmdb::Database db(schema, txn, name.c_str(), MDB_CREATE | MDB_NODUPDATA);
+  lmdb::Database db(schema, txn, name.c_str(), MDB_CREATE);
   it = database_instances_.emplace(std::move(name), std::move(db)).first;
   return it->second.GetDatabase();
 }

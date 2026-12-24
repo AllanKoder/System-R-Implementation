@@ -1,33 +1,44 @@
 #include "storage/table/physical/index_collection.hpp"
 
 #include <cstddef>
+#include <cstring>
 #include <stdexcept>
 #include <string>
 #include <vector>
 
 #include "lmdb.h"
+#include "lmdb/transaction.hpp"
 #include "storage/serialization/row_codec.hpp"
 
 namespace {
-void put_entry_insert(MDB_txn *txn, MDB_dbi dbi, MDB_val *key, MDB_val *value) {
-  const int rc = mdb_put(txn, dbi, key, value, MDB_NODUPDATA | MDB_NOOVERWRITE);
+bool same_bytes(const MDB_val &lhs, const MDB_val &rhs) {
+  return lhs.mv_size == rhs.mv_size &&
+         (lhs.mv_size == 0 ||
+          std::memcmp(lhs.mv_data, rhs.mv_data, lhs.mv_size) == 0);
+}
+
+void insert_entry(MDB_txn *txn, MDB_dbi dbi, MDB_val *key, MDB_val *value) {
+  const int rc = mdb_put(txn, dbi, key, value, MDB_NOOVERWRITE);
   if (rc != MDB_SUCCESS) {
-    throw std::runtime_error(std::string("IndexCollection::Insert failed: ") +
-                             mdb_strerror(rc));
+    throw std::runtime_error(
+        std::string("IndexCollection::insert_entry failed: ") +
+        mdb_strerror(rc));
   }
 }
-void put_entry_edit(MDB_txn *txn, MDB_dbi dbi, MDB_val *key, MDB_val *value) {
-  const int rc = mdb_put(txn, dbi, key, value, 9);
+void delete_entry(MDB_txn *txn, MDB_dbi dbi, MDB_val *key, MDB_val *value) {
+  const int rc = mdb_del(txn, dbi, key, value);
   if (rc != MDB_SUCCESS) {
-    throw std::runtime_error(std::string("IndexCollection::Insert failed: ") +
-                             mdb_strerror(rc));
+    throw std::runtime_error(
+        std::string("IndexCollection::delete_entry failed: ") +
+        mdb_strerror(rc));
   }
 }
 
 } // namespace
 
 IndexCollection::IndexCollection(Instance &instance, const IndexSchema &schema)
-    : instance_(instance), schema_(schema), row_codec_(schema.tableSchema) {};
+    : instance_(instance), schema_(schema), row_codec_(schema.tableSchema),
+      dbi_(instance.GetDatabaseInstance(schema.name)) {};
 
 void IndexCollection::Insert(
     const IndexEntry &entry,
@@ -37,32 +48,51 @@ void IndexCollection::Insert(
   MDB_val key = row_codec_.EncodeKeyToMDBVal(entry.GetKey(), key_storage);
   MDB_val value = row_codec_.EncodeKeyToMDBVal(entry.GetId(), value_storage);
 
-  // Participate in a caller-owned transaction, or own and commit one so the
-  // insert is durable when this function returns.
-  if (parent_txn.has_value()) {
-    lmdb::Txn &txn = parent_txn->get();
-    const MDB_dbi dbi = instance_.GetDatabaseInstance(schema_.name, txn);
-    put_entry_insert(txn.Get(), dbi, &key, &value);
-    return;
-  }
-
-  lmdb::Txn txn(instance_.GetEnv());
-  const MDB_dbi dbi = instance_.GetDatabaseInstance(schema_.name, txn);
-  put_entry_insert(txn.Get(), dbi, &key, &value);
+  // Participate in a caller-owned transaction
+  lmdb::Txn txn(instance_.GetEnv(), parent_txn);
+  insert_entry(txn.Get(), dbi_, &key, &value);
   txn.Commit();
 };
 
-// Will not bother to check if the element already exists, as that is another
-// database fetch. Will either create or overwrite the existing entry
+// Verifies the exact old entry exists, then replaces it with the new entry.
+// Uses a nested transaction when the caller owns the parent so a failed insert
+// rolls back the preceding delete instead of leaving the parent transaction
+// partially modified.
 void IndexCollection::Edit(
     const IndexEntry &old_entry, const IndexEntry &new_entry,
     std::optional<std::reference_wrapper<lmdb::Txn>> parent_txn) {
-  // Grab the encoded old key, and encoded new key
   std::vector<std::byte> old_key_storage;
   std::vector<std::byte> old_value_storage;
-  MDB_val
-  // check error code
-  // Do a mb_put on the entry
+  std::vector<std::byte> new_key_storage;
+  std::vector<std::byte> new_value_storage;
+  MDB_val old_key =
+      row_codec_.EncodeKeyToMDBVal(old_entry.GetKey(), old_key_storage);
+  MDB_val old_value =
+      row_codec_.EncodeKeyToMDBVal(old_entry.GetId(), old_value_storage);
+  MDB_val new_key =
+      row_codec_.EncodeKeyToMDBVal(new_entry.GetKey(), new_key_storage);
+  MDB_val new_value =
+      row_codec_.EncodeKeyToMDBVal(new_entry.GetId(), new_value_storage);
+
+  lmdb::Txn txn(instance_.GetEnv(), parent_txn);
+
+  // mdb_get overwrites the data MDB_val with a pointer to LMDB's stored value,
+  // so keep it separate from the encoded old id used for deletion.
+  MDB_val stored_value{};
+  const int rc = mdb_get(txn.Get(), dbi_, &old_key, &stored_value);
+  if (rc != MDB_SUCCESS) {
+    throw std::runtime_error(
+        std::string("IndexCollection::Edit old entry not found: ") +
+        mdb_strerror(rc));
+  }
+  if (!same_bytes(stored_value, old_value)) {
+    throw std::runtime_error(
+        "IndexCollection::Edit old entry id does not match stored value");
+  }
+
+  delete_entry(txn.Get(), dbi_, &old_key, &old_value);
+  insert_entry(txn.Get(), dbi_, &new_key, &new_value);
+  txn.Commit();
 };
 
 void IndexCollection::Delete(
