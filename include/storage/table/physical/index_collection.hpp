@@ -21,7 +21,7 @@ public:
 
   void Insert(const IndexEntry &entry,
               std::optional<std::reference_wrapper<lmdb::Txn>> parent_txn);
-  void Edit(const IndexEntry &old_entry, const IndexEntry &new_entry,
+  void Edit(const IndexEntry &old_entry, const RowValueKey &new_key_entry,
             std::optional<std::reference_wrapper<lmdb::Txn>> parent_txn);
   void Delete(const IndexEntry &entry,
               std::optional<std::reference_wrapper<lmdb::Txn>> parent_txn);
